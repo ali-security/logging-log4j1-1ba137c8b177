@@ -1,0 +1,133 @@
+# Build and test log4j 1.2.x the way the release was built: Maven drives the
+# compile/bundle and its maven-antrun-plugin "runAll" execution runs the
+# project's own JUnit suite from tests/build.xml during the test phase.
+# Upstream (svn-era Apache project) has no GitHub Actions CI; this workflow is
+# authored for the sealed build.
+name: seal-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Space-separated tests/build.xml test targets to run instead of the full runAll suite (e.g. 'SocketServer PatternParser')"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ZULU_JDK: zulu7.56.0.11-ca-jdk7.0.352-linux_x64
+      MAVEN_VERSION: 3.6.3
+      ANT_VERSION: 1.8.4
+      MAVEN_OPTS: -Dhttps.protocols=TLSv1.2 -Xmx1g
+    steps:
+      - uses: actions/checkout@v4
+
+      # The release targets Java 1.4 bytecode (source/target 1.4) and was built
+      # on a 1.6 JDK (Build-Jdk 1.6.0_23); JDK 7 still compiles -source/-target
+      # 1.4 and is the oldest JDK that runs Maven 3.6.x with TLS 1.2 to Central.
+      # actions/setup-java can no longer resolve a Java 7 release, so the Zulu
+      # JDK 7 tarball is fetched from Azul's CDN directly (and cached).
+      - name: Cache JDK, Maven and Ant distributions
+        id: tools-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/tools
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ZULU_JDK }}-maven-${{ env.MAVEN_VERSION }}-ant-${{ env.ANT_VERSION }}
+
+      - name: Cache Maven repository
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-m2-${{ hashFiles('pom.xml') }}
+          restore-keys: ${{ runner.os }}-m2-
+
+      - name: Install JDK 7, Maven ${{ env.MAVEN_VERSION }} and Ant ${{ env.ANT_VERSION }}
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/tools
+          curl -fsSL https://cdn.azul.com/zulu/bin/${ZULU_JDK}.tar.gz | tar xz -C ~/tools
+          # archive.apache.org refuses GitHub runner connections; Maven Central
+          # carries the Maven binary distribution and the Ant jars.
+          central=https://repo.maven.apache.org/maven2
+          curl -fsSL $central/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz | tar xz -C ~/tools
+          mkdir -p ~/tools/ant-${ANT_VERSION}
+          for a in ant ant-launcher ant-junit; do
+            curl -fsSL -o ~/tools/ant-${ANT_VERSION}/$a.jar $central/org/apache/ant/$a/${ANT_VERSION}/$a-${ANT_VERSION}.jar
+          done
+          curl -fsSL -o ~/tools/ant-${ANT_VERSION}/junit.jar $central/junit/junit/3.8.1/junit-3.8.1.jar
+
+      - name: Configure toolchain
+        run: |
+          echo "JAVA_HOME=$HOME/tools/${ZULU_JDK}" >> "$GITHUB_ENV"
+          echo "$HOME/tools/${ZULU_JDK}/bin" >> "$GITHUB_PATH"
+          echo "$HOME/tools/apache-maven-${MAVEN_VERSION}/bin" >> "$GITHUB_PATH"
+          # pom.xml declares the dead http://download.java.net/maven/2/ repository;
+          # route it to Maven Central so resolution does not stall on it.
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<'EOF'
+          <settings>
+            <mirrors>
+              <mirror>
+                <id>java-net-to-central</id>
+                <mirrorOf>maven2-repository.dev.java.net</mirrorOf>
+                <url>https://repo.maven.apache.org/maven2</url>
+              </mirror>
+            </mirrors>
+          </settings>
+          EOF
+
+      - name: Versions
+        run: |
+          java -version
+          mvn -v
+
+      - name: Build and test
+        run: |
+          set -o pipefail
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            # Scoped run: compile and build the bundle jar (the goal the "bundle"
+            # packaging binds to the package phase) without the lifecycle's test
+            # phase, then run only the named tests/build.xml targets with the
+            # same properties the pom's antrun "runAll" execution passes.
+            mvn -B -Dmaven.site.skip=true -Dmaven.javadoc.skip=true clean test-compile \
+              org.apache.felix:maven-bundle-plugin:2.1.0:bundle
+            antlib="$HOME/tools/ant-${ANT_VERSION}"
+            java -cp "$antlib/ant.jar:$antlib/ant-launcher.jar:$antlib/ant-junit.jar:$antlib/junit.jar:$JAVA_HOME/lib/tools.jar" \
+              org.apache.tools.ant.Main -f tests/build.xml \
+              -Dm2_repo="$HOME/.m2/repository" \
+              -Dlog4j.jar="$PWD/target/classes" \
+              -Dproject.lib.home="$PWD/target" \
+              ${{ inputs.test-filter }} 2>&1 | tee build.log
+          else
+            mvn -B -Dmaven.site.skip=true -Dmaven.javadoc.skip=true clean verify 2>&1 | tee build.log
+          fi
+
+      - name: Test summary
+        if: always()
+        run: |
+          [ -f build.log ] || { echo "no build.log: the build step failed before running tests"; exit 1; }
+          awk '
+            /\[junit\] Testsuite: / { suite=$NF; want=1; next }
+            want && /\[junit\] Tests run: / {
+              line=$0; sub(/.*Tests run: /, "", line)
+              split(line, f, ", ")
+              r=f[1]; sub(/Failures: /, "", f[2]); sub(/Errors: /, "", f[3])
+              printf "  %-60s run=%s failures=%s errors=%s\n", suite, r, f[2], f[3]
+              suites++; run+=r; fail+=f[2]; err+=f[3]; want=0
+            }
+            END {
+              printf "TEST SUMMARY: %d suites, %d tests run, %d passed, %d failures, %d errors, 0 skipped (JUnit 3.8 has no skip mechanism)\n", suites, run, run-fail-err, fail, err
+            }' build.log
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: log4j-jar
+          path: |
+            target/log4j-*.jar
+            !target/log4j-*-sources.jar
+            !target/log4j-*-javadoc.jar
+          if-no-files-found: error
