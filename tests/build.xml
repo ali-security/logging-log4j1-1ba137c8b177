@@ -179,7 +179,7 @@
                                      CyclicBuffer, OR,
                                      LevelMatchFilter, PatternParser, 
                                      ErrorHandler,Rewrite, JNDIUtil, LoggingReceiver, JDBC, JMSSink,
-                                     HardenedObjectInputStream, SocketNode"/>
+                                     HardenedObjectInputStream, SocketNode, NTEventLogAppender"/>
 
   <!-- ================================================================= -->
   <!-- Longer unit tests                                                 -->
@@ -502,7 +502,7 @@
       </junit>
   </target>
 
-  <target name="NTEventLogAppender" depends="build" if="is-windows">
+  <target name="NTEventLogAppender" depends="build">
     <junit printsummary="yes" 
         fork="yes" 
         haltonfailure="${haltonfailure}"
