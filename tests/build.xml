@@ -172,7 +172,7 @@
                                      OptionConverter, BoundedFIFO,
                                      CyclicBuffer, OR,
                                      LevelMatchFilter, PatternParser, 
-                                     ErrorHandler,Rewrite, JNDIUtil"/>
+                                     ErrorHandler,Rewrite, JNDIUtil, LoggingReceiver"/>
 
   <!-- ================================================================= -->
   <!-- Longer unit tests                                                 -->
@@ -353,6 +353,15 @@
       <classpath refid="tests.classpath"/>
       <formatter type="plain" usefile="false" />
       <test name="org.apache.log4j.net.JNDIUtilTest" />
+    </junit>
+  </target>
+
+  <target name="LoggingReceiver" depends="build">
+    <junit printsummary="yes" fork="yes" 
+        haltonfailure="${haltonfailure}" dir="${basedir}">
+      <classpath refid="tests.classpath"/>
+      <formatter type="plain" usefile="false" />
+      <test name="org.apache.log4j.chainsaw.LoggingReceiverTest" />
     </junit>
   </target>
 
